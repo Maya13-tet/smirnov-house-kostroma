@@ -41,10 +41,15 @@
       const n = body.dataset.wa; const url = (isSlot(n) ? "https://wa.me/" : "https://wa.me/" + digits(n)) + "?text=" + encodeURIComponent(message);
       window.open(url, "_blank", "noopener"); return;
     }
-    // Telegram и MAX не принимают готовый текст по ссылке: копируем его и открываем чат
+    // Telegram, ВКонтакте и MAX не принимают готовый текст по ссылке: копируем его и открываем чат
     try { await navigator.clipboard.writeText(message); } catch (_) {}
     const note = a.closest("form, .s-contacts")?.parentElement?.querySelector("[data-s-copied]") || document.querySelector("[data-s-copied]");
     if (note) { note.hidden = false; setTimeout(() => (note.hidden = true), 4000); }
+    if (kind === "vk") {
+      const vk = body.dataset.vk;
+      const slug = isSlot(vk) ? "" : String(vk).replace(/^@/, "").replace(/^https?:\/\/(m\.)?vk\.(com|ru)\//, "").replace(/\/$/, "");
+      window.open("https://vk.me/" + slug, "_blank", "noopener"); return;
+    }
     const tg = body.dataset.tg; const user = isSlot(tg) ? "" : String(tg).replace(/^@|https?:\/\/t\.me\//g, "");
     window.open("https://t.me/" + user, "_blank", "noopener");
   });
@@ -56,16 +61,6 @@
   const booking = document.querySelector("[data-s-booking]");
   if (booking) {
     const daysBox = booking.querySelector("[data-s-days]"), timesBox = booking.querySelector("[data-s-times]");
-    if (!daysBox || !timesBox) {
-      const update = () => {
-        const s = booking.querySelector("input[name=svc]:checked");
-        const price = s && s.dataset.price ? " (" + (s.dataset.from ? "от " : "") + rub(+s.dataset.price) + ")" : "";
-        setMessage(booking.dataset.message.replace("{услуга}", s ? s.dataset.name + price : ""));
-      };
-      booking.addEventListener("change", update);
-      update();
-      return;
-    }
     const closed = (booking.dataset.closed || "").split(",").filter(Boolean).map(Number);
     const slots = (booking.dataset.slots || "").split(",").filter(Boolean);
     const wd = ["вс", "пн", "вт", "ср", "чт", "пт", "сб"], mon = ["янв", "фев", "мар", "апр", "мая", "июн", "июл", "авг", "сен", "окт", "ноя", "дек"];
@@ -107,12 +102,15 @@
   const calc = document.querySelector("[data-s-calc]");
   if (calc) {
     const per = JSON.parse(calc.dataset.per || "{}"); // { "canvas": "area" } – цена варианта умножается на значение поля area
+    const fromPrefix = calc.dataset.from === "1"; // цены «от»: итог показываем как «от N ₽»
+    const fmt = (v) => (fromPrefix ? "от " : "") + rub(v);
     const totalEl = calc.querySelector("[data-s-total]");
     let shown = 0;
     const animateTo = (v) => {
-      if (reduce) { totalEl.textContent = rub(v); shown = v; return; }
+      if (v <= 0) { totalEl.textContent = "уточнить"; shown = 0; return; }
+      if (reduce) { totalEl.textContent = fmt(v); shown = v; return; }
       const from = shown, t0 = performance.now();
-      const step = (t) => { const k = Math.min(1, (t - t0) / 280); totalEl.textContent = rub(from + (v - from) * k); if (k < 1) requestAnimationFrame(step); else shown = v; };
+      const step = (t) => { const k = Math.min(1, (t - t0) / 280); totalEl.textContent = fmt(from + (v - from) * k); if (k < 1) requestAnimationFrame(step); else shown = v; };
       requestAnimationFrame(step);
     };
     const val = (id) => { const el = calc.querySelector(`input[type=range][name="${id}"]`); return el ? +el.value : 1; };
@@ -134,9 +132,43 @@
       });
       const min = +calc.dataset.min || 0; let minNote = "";
       if (min && total < min) { total = min; minNote = " (" + calc.dataset.minNote + ")"; }
+      const hasKitchen = [...calc.querySelectorAll('input[type="checkbox"]:checked, input[type="radio"]:checked')].some((el) => (el.dataset.label || "").toLowerCase() === "кухня");
+      const styleNote = calc.dataset.tryon && hasKitchen ? " Хочу кухню как на фото: «" + calc.dataset.tryon + "»." : "";
       animateTo(total);
-      setMessage(calc.dataset.message.replace("{выбор}", picks.join(", ")).replace("{итого}", rub(total) + minNote));
+      setMessage(calc.dataset.message.replace("{выбор}", picks.join(", ")).replace("{стиль}", styleNote).replace("{итого}", (total > 0 ? fmt(total) : "уточнить") + minNote));
     };
     calc.addEventListener("input", update); calc.addEventListener("change", update); update();
+  }
+
+  // ---- примерка кухни: выбор стиля и подстановка в заказ
+  const tryon = document.querySelector("[data-s-tryon]");
+  if (tryon) {
+    const imgs = [...tryon.querySelectorAll("[data-s-tryon-img]")];
+    const cap = tryon.querySelector("[data-s-tryon-caption]");
+    const lookBtns = [...tryon.querySelectorAll("[data-s-tryon-style]")];
+    const pick = tryon.querySelector("[data-s-tryon-pick]");
+    const show = (i) => {
+      imgs.forEach((im, k) => im.classList.toggle("is-on", k === i));
+      lookBtns.forEach((b, k) => b.setAttribute("aria-pressed", k === i ? "true" : "false"));
+      if (cap) cap.textContent = lookBtns[i]?.dataset.caption || lookBtns[i]?.dataset.label || "";
+    };
+    lookBtns.forEach((b, i) => b.addEventListener("click", () => show(i)));
+    show(0);
+    if (pick) pick.addEventListener("click", (e) => {
+      e.preventDefault();
+      const active = lookBtns.find((b) => b.getAttribute("aria-pressed") === "true") || lookBtns[0];
+      const label = active ? active.dataset.label || "" : "";
+      const calcEl = document.querySelector("[data-s-calc]");
+      if (calcEl) {
+        calcEl.dataset.tryon = label;
+        const kitchen = [...calcEl.querySelectorAll('input[type="checkbox"], input[type="radio"]')].find((el) => (el.dataset.label || "").toLowerCase() === "кухня");
+        if (kitchen) kitchen.checked = true;
+        calcEl.dispatchEvent(new Event("change"));
+        calcEl.classList.add("is-picked");
+        setTimeout(() => calcEl.classList.remove("is-picked"), 1400);
+      }
+      const target = document.getElementById("widget") || calcEl;
+      if (target) target.scrollIntoView({ behavior: reduce ? "auto" : "smooth", block: "center" });
+    });
   }
 })();
